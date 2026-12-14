@@ -144,7 +144,10 @@ function stageCard(p,i,name){
   if(!open)return h("div",{class:"card locked"},h("h3",{},`Stage ${i+1}: ${name}`),h("div",{class:"meta"},`Locked until Stage ${i} is approved.`));
   const c=h("div",{class:"card"},h("div",{class:"row"},h("h3",{},`Stage ${i+1}: ${name}`),h("span",{class:"tag "+st.status},st.status==="pending"?"awaiting decision":st.status)));
   if(st.draft)c.append(h("div",{class:"draft"},st.draft.text),h("div",{class:"meta"},`AI draft · model ${st.draft.model} · ${fmt(st.draft.at)} · saved with prompt for traceability`));
-  if(st.status==="approved"){const l=st.history[st.history.length-1];c.append(h("div",{class:"meta"},`Approved ${fmt(l.date)}${l.comment?" · "+l.comment:""}`))}
+  if(st.status==="approved"){const l=st.history[st.history.length-1];c.append(h("div",{class:"meta"},`Approved ${fmt(l.date)}${l.comment?" · "+l.comment:""}`),
+      h("div",{class:"actions"},h("button",{class:"btn ghost",onclick:()=>{
+        if(!confirm("Reopen this stage to revise it? Later stages will lock again until you approve this one. Your later work is kept, but check it still matches after you change this stage."))return;
+        st.status="revise";st.history.push({decision:"reopened",comment:"",date:new Date().toISOString(),draft:st.draft?st.draft.text:null});save();render()}},"Reopen to revise")))}
   else{
     const btn=h("button",{class:"btn",onclick:()=>ask(p,i,btn)},st.draft?"Ask AI for a new draft":"Ask AI agent for a draft");
     const cm=h("textarea",{id:"c_"+i,placeholder:"Your comments (optional)"});
