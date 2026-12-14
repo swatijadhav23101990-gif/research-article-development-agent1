@@ -150,7 +150,7 @@ function stageCard(p,i,name){
     const cm=h("textarea",{id:"c_"+i,placeholder:"Your comments (optional)"});
     const inp=h("textarea",{id:"in_"+i,placeholder:HINTS[i],value:st.input||"",onchange:e=>{st.input=e.target.value;save()}});
     const dec=(label,cls,status)=>h("button",{class:"btn "+cls,onclick:()=>{st.status=status;st.history.push({decision:status,comment:cm.value.trim(),date:new Date().toISOString(),draft:st.draft?st.draft.text:null});save();render()}},label);
-    c.append(...(i===1?litPanel(p):[]),...(i===6||i===7?[h("div",{class:"note"},"The agent cannot run experiments. Run them yourself and paste the real outputs below. It will only analyse what you provide.")]:[]),
+    c.append(...(i===1?litPanel(p):[]),...(i===6?[runPanel(p)]:[]),...(i===7?[h("div",{class:"note"},"The agent analyses only the real results recorded in Stage 7 and anything you add here. It will not invent numbers.")]:[]),
       h("label",{for:"in_"+i},"Your input for this stage"),inp,h("div",{class:"actions"},btn),h("label",{for:"c_"+i},"Researcher comment on the draft"),cm,
       h("div",{class:"actions"},dec("Approve","ok","approved"),dec("Revise","warn","revise"),dec("Reject","bad","rejected"),dec("Hold","hold","hold")));
   }
@@ -192,7 +192,7 @@ function manuscript(p){
 }
 async function draftSection(p,n,b,ta){
   if(needKey()){alert("Add your API key in Settings first.");return}
-  const work=p.stages.map((s,j)=>s.status==="approved"?`Stage ${j+1} ${STAGES[j]}:\n${s.draft?s.draft.text.slice(0,700):""}${s.input?"\nResearcher input:\n"+s.input.slice(0,700):""}`:"").filter(Boolean).join("\n\n");
+  const work=p.stages.map((s,j)=>s.status==="approved"?`Stage ${j+1} ${STAGES[j]}:\n${s.draft?s.draft.text.slice(0,700):""}${s.input?"\nResearcher input:\n"+s.input.slice(0,(j===6||j===7)?1500:700):""}`:"").filter(Boolean).join("\n\n");
   const prompt=`Approved research work:\n${work}\n\nReal references (cite as [n], only these):\n${refs(p)||"(none selected)"}\n\nTask: write the "${n}" section of a research article in formal academic prose. Use only the material above. Do not invent results, numbers, references or claims of novelty. If needed evidence is missing, write a bracketed note such as [Results pending: researcher must supply experiment output].${p.ms.Title&&n!=="Title"?"\nCurrent title: "+p.ms.Title:""}`;
   const sys="You are a careful scientific writer. Never invent references, DOIs, data, statistics or experimental results. Mark assumptions and limitations. Output only the section text.";
   const old=b.textContent;b.disabled=true;b.textContent="Working…";
@@ -203,11 +203,86 @@ async function draftSection(p,n,b,ta){
   }catch(e){alert("AI request failed: "+e.message+(/rate limit/i.test(e.message)?"\n\nFree tier limit reached. Wait about a minute, then click again.":""));b.textContent=old}
   b.disabled=false;
 }
+let pyP;
+function py(){return pyP||(pyP=new Promise((res,rej)=>{const t=document.createElement("script");t.src="https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js";t.onload=()=>loadPyodide().then(res,rej);t.onerror=()=>rej(new Error("Could not load the Python runtime. Check your internet connection."));document.head.append(t)}))}
+async function runPy(code){
+  const pyo=await py();let out="";
+  pyo.setStdout({batched:x=>out+=x+"\n"});pyo.setStderr({batched:x=>out+=x+"\n"});
+  try{await pyo.loadPackagesFromImports(code);await pyo.runPythonAsync(code);return{ok:true,out}}
+  catch(e){return{ok:false,out:out+String(e.message||e)}}
+}
+async function chat(sys,prompt,max){
+  const r=await fetch(db.base+"/chat/completions",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+apiKey},body:JSON.stringify({model:db.model,max_tokens:max||2000,messages:[{role:"system",content:sys},{role:"user",content:prompt}]})});
+  const j=await r.json();if(!r.ok)throw new Error(j.error&&j.error.message||r.status);return j.choices[0].message.content;
+}
+const extract=t=>{const m=t.match(/```(?:python)?\s*\n([\s\S]*?)```/);return(m?m[1]:t).trim()};
+function record(p,res,code){
+  const st=p.stages[6];st.run={code,out:res.out,ok:res.ok,at:new Date().toISOString()};
+  if(res.ok)st.input=(st.input?st.input+"\n\n":"")+`REAL OUTPUT (script executed in the browser ${fmt(st.run.at)}; check whether the data is synthetic):\n`+res.out.slice(-3000);
+  save();
+}
+async function agentRun(p,b){
+  const ctx=p.stages.slice(0,6).map((s,j)=>s.draft?`Stage ${j+1} ${STAGES[j]}:\n${s.draft.text.slice(0,700)}${s.input?"\nResearcher input:\n"+s.input.slice(0,400):""}`:"").filter(Boolean).join("\n\n");
+  const sys="You write rigorous, reproducible Python experiment code. Use only numpy, pandas, scikit-learn, scipy and the standard library. No internet, no files. Fixed random seeds. Print every metric you compute. If real data is not available, generate clearly labelled synthetic data and print 'NOTE: synthetic data'. Never present synthetic results as real-world data. Reply with exactly one ```python code block and nothing else.";
+  b.textContent="Writing code…";
+  let code=extract(await chat(sys,`Project: ${p.title||""}\nProblem: ${p.problem||""}\n\n${ctx}\n\nWrite the complete experiment script for this design: baselines, the proposed method, metrics, and a statistical test where sensible. Keep the runtime under 30 seconds.`,3000));
+  let res;
+  for(let a=0;a<3;a++){
+    b.textContent=`Running code (attempt ${a+1} of 3)…`;res=await runPy(code);
+    if(res.ok)break;
+    if(a<2){b.textContent="Fixing code…";code=extract(await chat(sys,`This script failed.\n\nScript:\n${code}\n\nError:\n${res.out.slice(-1200)}\n\nReturn the corrected full script.`,3000))}
+  }
+  record(p,res,code);render();
+}
+function colabPanel(p){
+  const st=p.stages[6],c=st.colab,lbl="Agent: write PyTorch/GPU notebook for Colab";
+  const els=[h("h3",{style:"margin-top:18px"},"Full research experiments (GPU, PyTorch, large data)"),
+    h("div",{class:"meta"},"The agent writes a complete notebook. You run it free on Google Colab or Kaggle, which provide GPUs. Then bring the real results back here by uploading the output file or pasting the printed table into the input box.")];
+  const g=h("button",{class:"btn ghost",onclick:async()=>{
+    if(needKey()){alert("Add your API key in Settings first.");return}
+    g.disabled=true;g.textContent="Writing notebook code…";
+    try{
+      const ctx=p.stages.slice(0,6).map((x,j)=>x.draft?`Stage ${j+1} ${STAGES[j]}:\n${x.draft.text.slice(0,700)}${x.input?"\nResearcher input:\n"+x.input.slice(0,400):""}`:"").filter(Boolean).join("\n\n");
+      const sys="You write rigorous, reproducible research code in Python for Google Colab (free GPU). Use PyTorch and scikit-learn where suitable. Start with a cell-style comment block listing pip installs. Download public datasets through torchvision, scikit-learn or Hugging Face datasets and say which. Fixed seeds. Include baselines, the proposed method, ablations if relevant, metrics, and repeat over several seeds with a statistical test. At the end print a clear results table and save results.json. Never fabricate numbers. Reply with exactly one ```python code block and nothing else.";
+      const code=extract(await chat(sys,`Project: ${p.title||""}\nProblem: ${p.problem||""}\nDataset info: ${p.datasets||"none given"}\n\n${ctx}\n\nWrite the complete experiment notebook code for this design.`,3500));
+      st.colab={code,at:new Date().toISOString()};save();render();
+    }catch(e){alert("Failed: "+e.message+(/rate limit/i.test(e.message)?"\n\nFree tier limit reached. Wait about a minute, then click again.":""));g.disabled=false;g.textContent=lbl}
+  }},lbl);
+  els.push(h("div",{class:"actions"},g));
+  if(c){
+    const ta=h("textarea",{style:"min-height:200px;font-family:ui-monospace,Consolas,monospace",value:c.code,onchange:e=>{c.code=e.target.value;save()}});
+    const d=h("button",{class:"btn ghost",onclick:()=>{
+      const lines=ta.value.split("\n").map((l,i,a)=>i<a.length-1?l+"\n":l);
+      const nb={cells:[{cell_type:"code",metadata:{},source:lines,outputs:[],execution_count:null}],metadata:{accelerator:"GPU",kernelspec:{name:"python3",display_name:"Python 3",language:"python"}},nbformat:4,nbformat_minor:5};
+      h("a",{href:URL.createObjectURL(new Blob([JSON.stringify(nb)],{type:"application/json"})),download:"rada-experiment.ipynb"}).click()}},"Download .ipynb");
+    const up=h("label",{class:"btn ghost",style:"margin:0;cursor:pointer"},"Upload results file",h("input",{type:"file",accept:".txt,.csv,.json,.log",style:"display:none",onchange:e=>{
+      const f=e.target.files[0];if(!f)return;const r=new FileReader();
+      r.onload=()=>{st.input=(st.input?st.input+"\n\n":"")+`REAL OUTPUT (results file "${f.name}" produced by the researcher's own run outside this tool, uploaded ${fmt(new Date())}):\n`+String(r.result).slice(0,3000);save();render()};r.readAsText(f)}}));
+    els.push(h("label",{},"Notebook code (you can edit it)"),ta,h("div",{class:"actions"},d,up),
+      h("ol",{class:"meta"},h("li",{},"Click Download .ipynb."),h("li",{},"Open colab.research.google.com and choose File > Upload notebook."),h("li",{},"Choose Runtime > Change runtime type and pick a GPU, then Run all."),h("li",{},"Upload results.json here, or paste the printed table into the input box below. Then approve.")));
+  }
+  return els;
+}
+function runPanel(p){
+  const st=p.stages[6],r=st.run,lbl="Agent: write code, run it, record real results";
+  const box=h("div",{class:"card",style:"background:#f8f9fc"},h("h3",{},"Agent runs the experiment"),
+    h("div",{class:"meta"},"The agent writes Python from your earlier stages, runs it inside your browser (numpy, pandas, scikit-learn, scipy) and records the real output. Quick option for small experiments (no GPU, no PyTorch, no internet for the code). For full research experiments use the notebook option below. The first run downloads the Python runtime (about 10 MB). If the data is synthetic, the script says so; label it that way in your paper."));
+  const b=h("button",{class:"btn",onclick:async()=>{
+    if(needKey()){alert("Add your API key in Settings first.");return}
+    b.disabled=true;try{await agentRun(p,b)}catch(e){alert("Failed: "+e.message+(/rate limit/i.test(e.message)?"\n\nFree tier limit reached. Wait about a minute, then click again.":""));b.disabled=false;b.textContent=lbl}}},lbl);
+  box.append(h("div",{class:"actions"},b),...colabPanel(p));
+  if(r){
+    const ta=h("textarea",{style:"min-height:180px;font-family:ui-monospace,Consolas,monospace",value:r.code,onchange:e=>{r.code=e.target.value;save()}});
+    const rb=h("button",{class:"btn ghost",onclick:async()=>{rb.disabled=true;rb.textContent="Running…";try{record(p,await runPy(ta.value),ta.value)}catch(e){alert(e.message)}render()}},"Run my edited code");
+    box.append(h("label",{},"Code (you can edit it)"),ta,h("div",{class:"actions"},rb),h("label",{},r.ok?"Real output":"Run failed"),h("div",{class:"draft"},r.out||"(no output)"),h("div",{class:"meta"},`Executed in your browser · ${fmt(r.at)}`));
+  }
+  return box;
+}
 async function ask(p,i,btn){
   if(needKey()){alert("Add your API key in Settings first.");return}
   const st=p.stages[i];
   const ctx=FIELDS.map(([k,l])=>p[k]?`${l}: ${p[k]}`:"").filter(Boolean).join("\n")||"(no details entered yet)";
-  const earlier=p.stages.slice(0,i).map((s,j)=>s.draft?`Approved Stage ${j+1} (${STAGES[j]}):\n${s.draft.text.slice(0,500)}${s.input?"\nResearcher input:\n"+s.input.slice(0,500):""}`:"").filter(Boolean).join("\n\n");
+  const earlier=p.stages.slice(0,i).map((s,j)=>s.draft?`Approved Stage ${j+1} (${STAGES[j]}):\n${s.draft.text.slice(0,500)}${s.input?"\nResearcher input:\n"+s.input.slice(0,j===6?2000:500):""}`:"").filter(Boolean).join("\n\n");
   const prompt=`Project details:\n${ctx}\n\n${p.papers&&p.papers.some(x=>x.sel)?"Selected real papers (cite ONLY these, as [n]):\n"+refs(p)+"\n\n":""}${st.input?"Researcher input for this stage:\n"+st.input+"\n\n":""}${earlier?"Earlier approved work:\n"+earlier+"\n\n":""}${st.history.length&&st.history.slice(-1)[0].comment?"Researcher feedback on the previous draft: "+st.history.slice(-1)[0].comment+"\n\n":""}Task: Write a draft for Stage ${i+1} "${STAGES[i]}". Include: objective, recommendations, supporting evidence (only what is given above), assumptions, limitations, and a validation checklist. List any missing information you need from the researcher.`;
   const sys="You are a careful research assistant. Never invent references, DOIs, data, statistics or experimental results. If something is unknown, say so. Mark all assumptions and limitations. Report experimental results only if the researcher supplied them; otherwise say results are pending. Your output is a draft that a human researcher must approve.";
   btn.disabled=true;btn.textContent="Working…";
