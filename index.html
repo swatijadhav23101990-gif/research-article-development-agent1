@@ -64,7 +64,7 @@ const HINTS=["Correct or add to the problem, goals, constraints.","Add papers yo
 const $=s=>document.querySelector(s);
 let apiKey="";           // kept in memory only, never saved
 let view={page:"dash",id:null};
-const PRESETS={"Groq (free, no card)":["https://api.groq.com/openai/v1","openai/gpt-oss-120b"],"OpenRouter (free :free models)":["https://openrouter.ai/api/v1","openai/gpt-oss-120b:free"],"Ollama (open source, runs on your PC)":["http://localhost:11434/v1","llama3.2"],"OpenAI (paid)":["https://api.openai.com/v1","gpt-4o-mini"]};
+const PRESETS={"Google Gemini (free, AI Studio)":["https://generativelanguage.googleapis.com/v1beta/openai","gemini-3.8-flash"],"Groq (free, no card)":["https://api.groq.com/openai/v1","openai/gpt-oss-120b"],"OpenRouter (free :free models)":["https://openrouter.ai/api/v1","openai/gpt-oss-120b:free"],"Ollama (open source, runs on your PC)":["http://localhost:11434/v1","llama3.2"],"OpenAI (paid)":["https://api.openai.com/v1","gpt-4o-mini"]};
 let db=load();db.base=db.base||PRESETS["Groq (free, no card)"][0];if(!db.projects.length&&db.model==="gpt-4o-mini"&&!localStorage.getItem("rada"))db.model=PRESETS["Groq (free, no card)"][1];
 const needKey=()=>!apiKey&&!/localhost|127\.0\.0\.1/.test(db.base);
 
